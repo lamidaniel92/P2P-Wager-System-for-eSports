@@ -9,6 +9,10 @@ requirements = []
 path = 'contracts/P2P-Wager-System-for-eSports.clar'
 clarity_version = 3
 epoch = 3.1
+[contracts.wager-insurance]
+path = 'contracts/wager-insurance.clar'
+clarity_version = 3
+epoch = 3.1
 [repl.analysis]
 passes = ['check_checker']
 
