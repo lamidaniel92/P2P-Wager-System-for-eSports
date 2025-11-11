@@ -9,6 +9,14 @@
 (define-constant ERR_CANNOT_ACCEPT_OWN (err u107))
 (define-constant ERR_WAGER_ACTIVE (err u108))
 
+
+(define-constant ERR_INVALID_FEE (err u109))
+(define-constant FEE_BASIS_POINTS_MAX u500)
+(define-constant FEE_BASIS_POINTS_MIN u10)
+
+(define-data-var platform-fee-basis-points uint u25)
+(define-data-var treasury-balance uint u0)
+
 (define-data-var wager-id-nonce uint u0)
 
 (define-map wagers
@@ -171,4 +179,87 @@
     wager (> stacks-block-height (get expiry-height wager))
     false
   )
+)
+
+(define-private (calculate-fee (amount uint))
+  (/ (* amount (var-get platform-fee-basis-points)) u10000)
+)
+
+(define-public (resolve-wager-with-fee (wager-id uint) (winner-is-creator bool))
+  (let ((wager (unwrap! (map-get? wagers wager-id) ERR_WAGER_NOT_FOUND)))
+    (asserts! (or (is-eq tx-sender (get creator wager))
+                  (is-eq tx-sender (unwrap! (get opponent wager) ERR_NOT_PARTICIPANT)))
+              ERR_NOT_PARTICIPANT)
+    (asserts! (is-some (get opponent wager)) ERR_ALREADY_ACCEPTED)
+    (asserts! (not (get is-resolved wager)) ERR_ALREADY_RESOLVED)
+    
+    (let ((winner (if winner-is-creator (get creator wager) (unwrap! (get opponent wager) ERR_NOT_PARTICIPANT)))
+          (loser (if winner-is-creator (unwrap! (get opponent wager) ERR_NOT_PARTICIPANT) (get creator wager)))
+          (total-payout (* (get amount wager) u2))
+          (fee-amount (calculate-fee total-payout))
+          (winner-payout (- total-payout fee-amount)))
+      
+      (var-set treasury-balance (+ (var-get treasury-balance) fee-amount))
+      (try! (as-contract (stx-transfer? winner-payout tx-sender winner)))
+      (update-user-stats winner (get amount wager) true)
+      (update-user-stats loser (get amount wager) false)
+      
+      (map-set wagers wager-id
+        (merge wager {is-resolved: true, winner: (some winner)})
+      )
+      (ok winner)
+    )
+  )
+)
+
+(define-public (emergency-resolve-with-fee (wager-id uint) (winner-is-creator bool))
+  (let ((wager (unwrap! (map-get? wagers wager-id) ERR_WAGER_NOT_FOUND)))
+    (asserts! (is-eq tx-sender CONTRACT_OWNER) ERR_UNAUTHORIZED)
+    (asserts! (is-some (get opponent wager)) ERR_ALREADY_ACCEPTED)
+    (asserts! (not (get is-resolved wager)) ERR_ALREADY_RESOLVED)
+    
+    (let ((winner (if winner-is-creator (get creator wager) (unwrap! (get opponent wager) ERR_NOT_PARTICIPANT)))
+          (loser (if winner-is-creator (unwrap! (get opponent wager) ERR_NOT_PARTICIPANT) (get creator wager)))
+          (total-payout (* (get amount wager) u2))
+          (fee-amount (calculate-fee total-payout))
+          (winner-payout (- total-payout fee-amount)))
+      
+      (var-set treasury-balance (+ (var-get treasury-balance) fee-amount))
+      (try! (as-contract (stx-transfer? winner-payout tx-sender winner)))
+      (update-user-stats winner (get amount wager) true)
+      (update-user-stats loser (get amount wager) false)
+      
+      (map-set wagers wager-id
+        (merge wager {is-resolved: true, winner: (some winner)})
+      )
+      (ok winner)
+    )
+  )
+)
+
+(define-public (withdraw-treasury (amount uint))
+  (begin
+    (asserts! (is-eq tx-sender CONTRACT_OWNER) ERR_UNAUTHORIZED)
+    (asserts! (<= amount (var-get treasury-balance)) ERR_INSUFFICIENT_FUNDS)
+    (var-set treasury-balance (- (var-get treasury-balance) amount))
+    (as-contract (stx-transfer? amount tx-sender CONTRACT_OWNER))
+  )
+)
+
+(define-public (set-platform-fee (new-fee-basis-points uint))
+  (begin
+    (asserts! (is-eq tx-sender CONTRACT_OWNER) ERR_UNAUTHORIZED)
+    (asserts! (and (>= new-fee-basis-points FEE_BASIS_POINTS_MIN) 
+                   (<= new-fee-basis-points FEE_BASIS_POINTS_MAX)) 
+              ERR_INVALID_FEE)
+    (ok (var-set platform-fee-basis-points new-fee-basis-points))
+  )
+)
+
+(define-read-only (get-treasury-info)
+  {
+    treasury-balance: (var-get treasury-balance),
+    fee-basis-points: (var-get platform-fee-basis-points),
+    fee-percentage: (/ (var-get platform-fee-basis-points) u100)
+  }
 )
